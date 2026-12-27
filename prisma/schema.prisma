@@ -1,0 +1,431 @@
+// Laser Zoom — factory management schema
+// Mirrors the frontend demo shapes in ../frontend/src/data/*.ts
+// Money is Decimal(12,2) EGP; quantities Decimal; API serializes both as numbers.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  partner
+  technician
+  accountant
+}
+
+enum MaterialSource {
+  factory
+  client
+}
+
+enum DistributionPeriod {
+  weekly
+  monthly
+}
+
+enum DistributionStatus {
+  pending
+  confirmed
+}
+
+enum SessionSource {
+  live
+  manual
+}
+
+enum JobStatus {
+  running
+  paused
+}
+
+enum RemnantStatus {
+  available
+  reserved
+  used
+}
+
+enum MaintenancePartStatus {
+  active
+  replaced
+}
+
+model User {
+  id           String   @id @default(cuid())
+  username     String   @unique
+  name         String
+  role         Role
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model ExpenseCategory {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model RawMaterialExpense {
+  id         String   @id @default(cuid())
+  material   String
+  thickness  Decimal  @db.Decimal(6, 2)
+  weightKg   Decimal  @db.Decimal(12, 2)
+  sheets     Decimal  @db.Decimal(12, 2)
+  pricePerKg Decimal  @db.Decimal(12, 2)
+  total      Decimal  @db.Decimal(12, 2)
+  date       DateTime @db.Date
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model OtherExpense {
+  id        String   @id @default(cuid())
+  name      String
+  category  String
+  type      String   @default("عادية") // عادية | دورية أسبوعية | دورية شهرية
+  amount    Decimal  @db.Decimal(12, 2)
+  date      DateTime @db.Date
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Customer {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  orders    Order[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Order {
+  id              String         @id @default(cuid())
+  customerId      String?
+  customer        Customer?      @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  clientName      String
+  details         String         @default("")
+  orderDate       DateTime       @db.Date
+  source          MaterialSource
+  // factory material
+  materialCost    Decimal?       @db.Decimal(12, 2)
+  operationCost   Decimal?       @db.Decimal(12, 2)
+  // client material
+  material        String?
+  thickness       Decimal?       @db.Decimal(6, 2)
+  minutePrice     Decimal?       @db.Decimal(12, 2)
+  minutes         Decimal?       @db.Decimal(10, 2)
+  // pricing: computed -> discount -> final (server keeps the three consistent)
+  computedTotal   Decimal        @db.Decimal(12, 2)
+  discountAmount  Decimal        @default(0) @db.Decimal(12, 2)
+  discountPercent Decimal        @default(0) @db.Decimal(6, 1)
+  finalTotal      Decimal        @db.Decimal(12, 2)
+  paid            Decimal        @default(0) @db.Decimal(12, 2)
+  dueDate         DateTime?      @db.Date
+  deletedAt       DateTime?
+  payments        OrderPayment[]
+  sessions        LaserSession[]
+  pauses          LaserPause[]
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([orderDate])
+  @@index([deletedAt])
+}
+
+model OrderPayment {
+  id        String   @id @default(cuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  amount    Decimal  @db.Decimal(12, 2)
+  date      DateTime @db.Date
+  note      String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Worker {
+  id           String       @id @default(cuid())
+  name         String
+  job          String
+  startDate    DateTime     @db.Date
+  weeklyWage   Decimal      @db.Decimal(12, 2)
+  archived     Boolean      @default(false)
+  leaveDate    DateTime?    @db.Date
+  leaveReason  String?
+  evaluations  Evaluation[]
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+}
+
+model Evaluation {
+  id        String   @id @default(cuid())
+  workerId  String
+  worker    Worker   @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  date      DateTime @db.Date
+  stars     Int
+  note      String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Partner {
+  id            String               @id @default(cuid())
+  name          String
+  percent       Decimal              @db.Decimal(6, 2)
+  distributions ProfitDistribution[]
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+}
+
+model ProfitDistribution {
+  id           String             @id @default(cuid())
+  date         DateTime           @db.Date
+  period       DistributionPeriod
+  totalAmount  Decimal            @db.Decimal(12, 2)
+  partnerId    String?
+  partner      Partner?           @relation(fields: [partnerId], references: [id], onDelete: SetNull)
+  partnerName  String // snapshot at payout time
+  amount       Decimal            @db.Decimal(12, 2)
+  status       DistributionStatus @default(pending)
+  confirmedBy  String?
+  confirmedAt  DateTime?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+}
+
+/// Singleton row (id = "current") holding the in-progress distribution round,
+/// mirroring the frontend's DistributionRound state.
+model DistributionRound {
+  id             String             @id @default("current")
+  period         DistributionPeriod @default(weekly)
+  amount         Decimal?           @db.Decimal(12, 2)
+  paidPartnerIds String[]           @default([])
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+}
+
+model StockItem {
+  id          String       @id @default(cuid())
+  material    String
+  thickness   Decimal      @db.Decimal(6, 2)
+  sheets      Decimal      @db.Decimal(12, 2)
+  weightKg    Decimal      @db.Decimal(12, 2)
+  minSheets   Decimal      @db.Decimal(12, 2)
+  withdrawals Withdrawal[]
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@unique([material, thickness])
+}
+
+model SparePart {
+  id        String   @id @default(cuid())
+  name      String
+  qty       Decimal  @db.Decimal(12, 2)
+  unit      String   @default("قطعة")
+  minQty    Decimal  @db.Decimal(12, 2)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Withdrawal {
+  id         String     @id @default(cuid())
+  date       DateTime   @db.Date
+  itemId     String?
+  item       StockItem? @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  itemLabel  String // snapshot, survives item deletion
+  qty        Decimal    @db.Decimal(12, 2)
+  orderLabel String     @default("شغل داخلي")
+  by         String
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+}
+
+model Machine {
+  id              String         @id @default(cuid())
+  name            String
+  // current job state (one job per machine), persisted so timers survive restarts
+  currentOrderId  String?
+  currentStatus   JobStatus?
+  currentStartedAt DateTime?
+  pauseReason     String?
+  pauseNote       String?
+  pauseStartedAt  DateTime?
+  sessions        LaserSession[]
+  pauses          LaserPause[]
+  finished        FinishedJob[]
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+}
+
+model LaserSession {
+  id          String        @id @default(cuid())
+  machineId   String
+  machine     Machine       @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  orderId     String
+  order       Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  date        DateTime      @db.Date
+  startAt     DateTime
+  endAt       DateTime
+  minutes     Decimal       @db.Decimal(10, 2)
+  source      SessionSource @default(live)
+  pauseReason String?
+  pauseNote   String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@index([date])
+  @@index([orderId])
+}
+
+model LaserPause {
+  id        String    @id @default(cuid())
+  machineId String
+  machine   Machine   @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  orderId   String
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  date      DateTime  @db.Date
+  reason    String
+  note      String?
+  startedAt DateTime
+  endedAt   DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([date])
+}
+
+model FinishedJob {
+  id           String   @id @default(cuid())
+  orderId      String
+  machineId    String
+  machine      Machine  @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  date         DateTime @db.Date
+  totalMinutes Decimal  @db.Decimal(10, 2)
+  finishedAt   DateTime
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Remnant {
+  id          String        @id @default(cuid())
+  material    String
+  thickness   Decimal       @db.Decimal(6, 2)
+  lengthCm    Decimal       @db.Decimal(10, 2)
+  widthCm     Decimal       @db.Decimal(10, 2)
+  weightKg    Decimal       @db.Decimal(12, 2)
+  shelf       String
+  source      String
+  status      RemnantStatus @default(available)
+  reservedFor String?
+  usedAt      DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+}
+
+model ScrapLog {
+  id        String   @id @default(cuid())
+  type      String
+  reason    String
+  weightKg  Decimal  @db.Decimal(12, 2)
+  date      DateTime @db.Date
+  source    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ScrapSale {
+  id        String   @id @default(cuid())
+  type      String
+  weightKg  Decimal  @db.Decimal(12, 2)
+  trader    String
+  amount    Decimal  @db.Decimal(12, 2)
+  date      DateTime @db.Date
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Supplier {
+  id        String            @id @default(cuid())
+  name      String            @unique
+  invoices  SupplierInvoice[]
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+}
+
+model SupplierInvoice {
+  id           String            @id @default(cuid())
+  supplierId   String?
+  supplier     Supplier?         @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  supplierName String
+  invoiceDate  DateTime          @db.Date
+  material     String
+  total        Decimal           @db.Decimal(12, 2)
+  paid         Decimal           @default(0) @db.Decimal(12, 2)
+  dueDate      DateTime?         @db.Date
+  payments     SupplierPayment[]
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+}
+
+model SupplierPayment {
+  id        String          @id @default(cuid())
+  invoiceId String
+  invoice   SupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  amount    Decimal         @db.Decimal(12, 2)
+  date      DateTime        @db.Date
+  note      String?
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+}
+
+model MaintenancePart {
+  id            String                @id @default(cuid())
+  name          String
+  installDate   DateTime              @db.Date
+  lifeHours     Decimal?              @db.Decimal(10, 2)
+  consumedHours Decimal               @default(0) @db.Decimal(10, 2)
+  technician    String
+  status        MaintenancePartStatus @default(active)
+  replacedDate  DateTime?             @db.Date
+  note          String?
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+}
+
+model MaintenanceScheduleItem {
+  id              String   @id @default(cuid())
+  name            String
+  frequency       String
+  progressPercent Decimal  @db.Decimal(6, 2)
+  intervalHours   Decimal  @db.Decimal(10, 2)
+  hoursRemaining  Decimal  @db.Decimal(10, 2)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model MaintenanceLog {
+  id          String   @id @default(cuid())
+  description String
+  date        DateTime @db.Date
+  technician  String
+  note        String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+/// Singleton (id = "current"): base run/downtime figures the frontend seeds,
+/// kept server-side so the maintenance page numbers match after integration.
+model MaintenanceBase {
+  id                     String   @id @default("current")
+  baseRunHoursThisMonth  Decimal  @default(184) @db.Decimal(10, 2)
+  downtimeSeed           Json     @default("[]")
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+}
