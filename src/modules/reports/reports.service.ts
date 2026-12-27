@@ -81,8 +81,10 @@ export class ReportsService {
   /** Last 6 months of real totals (no demo fill — empty months are zeros). */
   async monthlySeries(count = 6) {
     const now = new Date();
-    const series = [];
-    for (let back = count - 1; back >= 0; back--) {
+    // Months run in parallel: sequential months meant 24 serialized DB
+    // round trips on the dashboard (very slow serverless + remote DB).
+    const backs = Array.from({ length: count }, (_, i) => count - 1 - i);
+    return Promise.all(backs.map(async (back) => {
       const d = new Date(now.getFullYear(), now.getMonth() - back, 1);
       const year = d.getFullYear();
       const monthIndex = d.getMonth();
@@ -99,7 +101,7 @@ export class ReportsService {
       const materials = round2(num(raw._sum.total));
       const expenses = round2(materials + num(other._sum.amount));
       const scrapRevenue = round2(num(sales._sum.amount));
-      series.push({
+      return {
         month: monthNames[monthIndex],
         year,
         monthIndex,
@@ -111,9 +113,8 @@ export class ReportsService {
         expenses,
         scrapRevenue,
         profit: round2(collected + scrapRevenue - expenses),
-      });
-    }
-    return series;
+      };
+    }));
   }
 
   async distributable() {
